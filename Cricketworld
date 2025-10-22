@@ -1,0 +1,425 @@
+import React, { useState, useRef } from 'react';
+
+// --- API Configuration and Fetch Utility ---
+const API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=";
+const API_KEY = ""; // Canvas environment automatically provides the key if this is empty.
+
+const AIAssistant = ({ onClose }) => {
+  const [query, setQuery] = useState('');
+  const [response, setResponse] = useState(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState(null);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!query.trim()) return;
+
+    setIsLoading(true);
+    setError(null);
+    setResponse(null);
+
+    const systemPrompt = "You are a world-class cricket analyst. Provide clear, concise, and accurate answers based on the most up-to-date cricket information available. Always prioritize facts and statistics.";
+
+    const payload = {
+      contents: [{ parts: [{ text: query }] }],
+      tools: [{ "google_search": {} }], // Enable search grounding for current info
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+    };
+
+    try {
+      const fetchApi = async (attempt = 0) => {
+        if (attempt >= 3) throw new Error("API request failed after multiple retries.");
+
+        const res = await fetch(API_URL + API_KEY, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        if (res.status === 429 && attempt < 2) {
+            // Exponential backoff for rate limiting
+            const delay = Math.pow(2, attempt) * 1000;
+            console.warn(`Rate limit hit, retrying in ${delay / 1000}s...`);
+            await new Promise(resolve => setTimeout(resolve, delay));
+            return fetchApi(attempt + 1);
+        }
+        
+        if (!res.ok) {
+            const errorText = await res.text();
+            throw new Error(`HTTP error! status: ${res.status}, detail: ${errorText}`);
+        }
+        
+        return res.json();
+      };
+      
+      const result = await fetchApi();
+      
+      const candidate = result.candidates?.[0];
+
+      if (candidate && candidate.content?.parts?.[0]?.text) {
+        const text = candidate.content.parts[0].text;
+        
+        let sources = [];
+        const groundingMetadata = candidate.groundingMetadata;
+        if (groundingMetadata && groundingMetadata.groundingAttributions) {
+            sources = groundingMetadata.groundingAttributions
+                .map(attribution => ({
+                    uri: attribution.web?.uri,
+                    title: attribution.web?.title,
+                }))
+                .filter(source => source.uri && source.title);
+        }
+        setResponse({ text, sources });
+
+      } else {
+        throw new Error("Received an empty or malformed response from the AI.");
+      }
+
+    } catch (e) {
+      console.error("AI Assistant error:", e);
+      setError("Sorry, I couldn't fetch that information. Please try a different query or check the console for details.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg lg:max-w-3xl overflow-hidden transform transition-all">
+        <div className="flex justify-between items-center p-6 border-b border-gray-200 bg-green-600">
+          <h3 className="text-2xl font-bold text-white">🏏 CRICSTATS AI Assistant</h3>
+          <button onClick={onClose} className="text-white hover:text-gray-100 transition">
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+          </button>
+        </div>
+        
+        <div className="p-6 h-[70vh] flex flex-col">
+          {/* Response Area */}
+          <div className="flex-grow overflow-y-auto mb-4 p-4 bg-gray-50 rounded-lg border border-gray-100">
+            {isLoading && (
+              <div className="text-center py-8">
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-green-600 mx-auto mb-3"></div>
+                <p className="text-gray-500">Thinking... Please wait.</p>
+              </div>
+            )}
+            {error && <p className="text-red-500 font-medium">{error}</p>}
+            {response && (
+              <div>
+                <p className="text-gray-800 whitespace-pre-wrap leading-relaxed">{response.text}</p>
+                {response.sources.length > 0 && (
+                  <div className="mt-4 pt-3 border-t border-gray-200">
+                    <p className="text-xs font-semibold text-gray-500 mb-2">Sources:</p>
+                    <ul className="space-y-1">
+                      {response.sources.map((src, index) => (
+                        <li key={index} className="text-xs text-gray-600 truncate">
+                          <a href={src.uri} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
+                            {src.title}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+            {!isLoading && !response && !error && (
+                <p className="text-gray-500 italic">Ask me anything about cricket stats, records, or recent matches!</p>
+            )}
+          </div>
+          
+          {/* Input Form */}
+          <form onSubmit={handleSubmit} className="flex">
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="E.g., Who has the most wickets in T20 World Cups?"
+              className="flex-grow p-3 border border-gray-300 rounded-l-lg focus:outline-none focus:ring-2 focus:ring-green-500 text-gray-900"
+              disabled={isLoading}
+            />
+            <button
+              type="submit"
+              className={`px-6 py-3 text-white font-semibold rounded-r-lg transition duration-300 ${
+                isLoading ? 'bg-green-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-700'
+              }`}
+              disabled={isLoading}
+            >
+              Ask
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+
+// --- Helper Components for Layout and Styling ---
+
+const Header = ({ scrollToSection, toggleAssistant }) => (
+  <header className="fixed top-0 left-0 right-0 bg-gray-900/90 backdrop-blur-sm shadow-lg z-10">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex justify-between items-center h-16">
+      <h1 className="text-2xl font-bold text-green-500 tracking-wider">CRICSTATS</h1>
+      <nav className="hidden md:flex space-x-6">
+        <button onClick={() => scrollToSection('stats-section')} className="text-gray-300 hover:text-green-400 transition-colors font-medium">Statistics</button>
+        <button onClick={() => scrollToSection('worldcup-section')} className="text-gray-300 hover:text-green-400 transition-colors font-medium">World Cup Winners</button>
+        <button onClick={() => scrollToSection('players-section')} className="text-gray-300 hover:text-green-400 transition-colors font-medium">Top Records</button>
+        <button onClick={() => scrollToSection('matches-section')} className="text-gray-300 hover:text-green-400 transition-colors font-medium">Matches</button>
+      </nav>
+      <div className="flex items-center space-x-4">
+         <button onClick={toggleAssistant} className="bg-green-600 hover:bg-green-700 text-white text-sm font-semibold py-1.5 px-4 rounded-full transition duration-300 shadow-md">
+           AI Assistant
+         </button>
+      </div>
+    </div>
+  </header>
+);
+
+const HeroSection = ({ scrollToSection }) => (
+  <section className="relative h-screen bg-cover bg-center flex items-center justify-center text-white" 
+    style={{ backgroundImage: "linear-gradient(rgba(17, 24, 39, 0.7), rgba(17, 24, 39, 0.7)), url('https://placehold.co/1920x1080/065f46/ffffff?text=Cricket+Stadium')" }}>
+    <div className="text-center pt-16 p-4">
+      <h2 className="text-6xl md:text-8xl font-extrabold mb-4 animate-fadeIn">
+        The Home of Cricket Data
+      </h2>
+      <p className="text-xl md:text-2xl font-light mb-10 text-gray-300">
+        Comprehensive stats, history, and records in one place.
+      </p>
+      <div className="space-x-4">
+        <button 
+          onClick={() => scrollToSection('stats-section')} 
+          className="bg-green-600 hover:bg-green-700 text-white text-lg font-bold py-3 px-8 rounded-full shadow-xl transition duration-300 transform hover:scale-105"
+        >
+          View Stats
+        </button>
+        <button 
+          onClick={() => scrollToSection('worldcup-section')} 
+          className="bg-transparent border-2 border-white hover:border-green-500 text-white hover:text-green-400 text-lg font-bold py-3 px-8 rounded-full transition duration-300 transform hover:shadow-lg"
+        >
+          World Cup Winners
+        </button>
+      </div>
+    </div>
+  </section>
+);
+
+const StatsSection = () => (
+  <section id="stats-section" className="py-20 bg-gray-900">
+    <div className="max-w-7xl mx-auto px-6">
+      <div className="text-center mb-16">
+        <h2 className="text-4xl font-bold text-white mb-4">Cricket Statistics At a Glance</h2>
+        <p className="text-xl text-gray-400">Key metrics defining the modern game.</p>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+        <StatCard value="15,847+" label="Matches Tracked" icon="🏟️" />
+        <StatCard value="2,341" label="Active Players" icon="🏏" />
+        <StatCard value="104" label="Countries Covered" icon="🌍" />
+      </div>
+    </div>
+  </section>
+);
+
+const StatCard = ({ value, label, icon }) => (
+  <div className="bg-gray-800 p-8 rounded-xl text-center shadow-2xl border border-green-600/30 transition duration-300 hover:bg-gray-700">
+    <div className="text-6xl mb-4">{icon}</div>
+    <div className="text-5xl font-extrabold text-green-400 mb-2">{value}</div>
+    <div className="text-xl font-medium text-gray-300">{label}</div>
+  </div>
+);
+
+
+// --- New TopRecordsSection Component ---
+
+const topRunScorers = {
+  test: [
+    { rank: 1, player: 'Sachin Tendulkar (IND)', value: 15921, matches: 200 },
+    { rank: 2, player: 'Ricky Ponting (AUS)', value: 13378, matches: 168 },
+    { rank: 3, player: 'Jacques Kallis (RSA)', value: 13289, matches: 166 },
+  ],
+  odi: [
+    { rank: 1, player: 'Sachin Tendulkar (IND)', value: 18426, matches: 463 },
+    { rank: 2, player: 'Kumar Sangakkara (SL)', value: 14234, matches: 404 },
+    { rank: 3, player: 'Ricky Ponting (AUS)', value: 13704, matches: 375 },
+  ],
+  t20i: [
+    { rank: 1, player: 'Virat Kohli (IND)', value: 4103, matches: 115 },
+    { rank: 2, player: 'Rohit Sharma (IND)', value: 4050, matches: 159 },
+    { rank: 3, player: 'Babar Azam (PAK)', value: 3959, matches: 118 },
+  ],
+  // UPDATED: All Format Runs added
+  all_format: [
+    { rank: 1, player: 'Sachin Tendulkar (IND)', value: 34357, matches: 664 },
+    { rank: 2, player: 'Kumar Sangakkara (SL)', value: 28016, matches: 594 },
+    { rank: 3, player: 'Ricky Ponting (AUS)', value: 27483, matches: 560 },
+  ],
+};
+
+const topWicketTakers = {
+  test: [
+    { rank: 1, player: 'Muttiah Muralitharan (SL)', value: 800, matches: 133 },
+    { rank: 2, player: 'Shane Warne (AUS)', value: 708, matches: 145 },
+    { rank: 3, player: 'James Anderson (ENG)', value: 689, matches: 187 },
+  ],
+  odi: [
+    { rank: 1, player: 'Muttiah Muralitharan (SL)', value: 534, matches: 350 },
+    { rank: 2, player: 'Wasim Akram (PAK)', value: 502, matches: 356 },
+    { rank: 3, player: 'Waqar Younis (PAK)', value: 416, matches: 262 },
+  ],
+  t20i: [
+    { rank: 1, player: 'Tim Southee (NZ)', value: 164, matches: 123 },
+    { rank: 2, player: 'Shakib Al Hasan (BAN)', value: 144, matches: 122 },
+    { rank: 3, player: 'Rashid Khan (AFG)', value: 140, matches: 86 },
+  ],
+  all_format: [
+    { rank: 1, player: 'Muttiah Muralitharan (SL)', value: 1347, matches: 496 }, // 800 Test + 534 ODI + 13 T20I (Wickets)
+    { rank: 2, player: 'Shane Warne (AUS)', value: 1001, matches: 339 }, // 708 Test + 293 ODI
+    { rank: 3, player: 'Anil Kumble (IND)', value: 956, matches: 403 }, // 619 Test + 337 ODI
+  ],
+};
+
+const formatTabs = [
+  { key: 'test', label: 'Test' },
+  { key: 'odi', label: 'ODI' },
+  { key: 't20i', label: 'T20I' },
+  { key: 'all_format', label: 'All Format' },
+];
+
+const TopRecordsSection = () => {
+  const [activeCategory, setActiveCategory] = useState('runs'); // 'runs' or 'wickets'
+  const [activeFormat, setActiveFormat] = useState('test'); // 'test', 'odi', 't20i', 'all_format'
+
+  const data = activeCategory === 'runs' ? topRunScorers : topWicketTakers;
+  
+  // Simplified logic: If the selected format is available in the dataset, use it. Otherwise, default to 'test'.
+  const currentData = data[activeFormat] || data.test; 
+  
+  const valueLabel = activeCategory === 'runs' ? 'Runs' : 'Wickets';
+
+  return (
+    <section id="players-section" className="py-20 bg-gray-100">
+      <div className="max-w-7xl mx-auto px-6">
+        <div className="text-center mb-12">
+          <h2 className="text-4xl font-bold text-gray-900 mb-4">All-Time Top Records</h2>
+          <p className="text-xl text-gray-600">The most prolific scorers and wicket-takers in cricket history.</p>
+        </div>
+        
+        {/* Category Selector (Runs/Wickets) */}
+        <div className="flex justify-center mb-6">
+          <div className="bg-gray-200 rounded-full p-1 flex shadow-lg">
+            <button
+              onClick={() => { setActiveCategory('runs'); setActiveFormat('all_format'); }} // Set default to All Format for Runs
+              className={`px-6 py-2 rounded-full text-sm sm:text-base font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                activeCategory === 'runs'
+                  ? 'bg-green-600 text-white shadow-md'
+                  : 'text-gray-600 hover:bg-gray-300'
+              }`}
+            >
+              Highest Runs 🏏
+            </button>
+            <button
+              onClick={() => { setActiveCategory('wickets'); setActiveFormat('all_format'); }} // Set default to All Format for Wickets
+              className={`px-6 py-2 rounded-full text-sm sm:text-base font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                activeCategory === 'wickets'
+                  ? 'bg-green-600 text-white shadow-md'
+                  : 'text-gray-600 hover:bg-gray-300'
+              }`}
+            >
+              Most Wickets 🥎
+            </button>
+          </div>
+        </div>
+        
+        {/* Format Selector (Test/ODI/T20I/All Format) */}
+        <div className="flex justify-center mb-10">
+          <div className="bg-white rounded-lg p-1 flex shadow-inner border border-gray-300">
+            {formatTabs.map((tab) => (
+              <button
+                key={tab.key}
+                onClick={() => setActiveFormat(tab.key)}
+                className={`px-4 py-1 rounded-md text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
+                  activeFormat === tab.key
+                    ? 'bg-gray-900 text-white shadow-md'
+                    : 'text-gray-700 hover:bg-gray-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Records Table */}
+        <div className="bg-white rounded-xl shadow-2xl overflow-hidden border border-gray-200">
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead className="bg-gray-800 text-white">
+                <tr>
+                  <th className="px-6 py-4 text-left font-semibold w-1/12">Rank</th>
+                  <th className="px-6 py-4 text-left font-semibold w-5/12">Player</th>
+                  <th className="px-6 py-4 text-left font-semibold w-3/12">Matches</th>
+                  <th className="px-6 py-4 text-left font-extrabold w-3/12 text-green-400">{valueLabel}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {currentData.map((record) => (
+                  <tr key={record.rank} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
+                    <td className="px-6 py-4 font-bold text-lg text-gray-900">{record.rank}</td>
+                    <td className="px-6 py-4 font-semibold text-gray-800">{record.player}</td>
+                    <td className="px-6 py-4 text-gray-600">{record.matches}</td>
+                    <td className="px-6 py-4 text-2xl font-extrabold text-green-600">{record.value.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        
+        {/* Note for All Format */}
+        {activeFormat === 'all_format' && (
+          <p className="mt-6 text-center text-sm text-gray-500">
+            * All Format statistics combine results across Tests, ODIs, and T20 Internationals.
+          </p>
+        )}
+      </div>
+    </section>
+  );
+};
+
+
+// --- WorldCupWinners Component ---
+
+const WorldCupWinners = () => {
+  const [activeTab, setActiveTab] = useState('odi');
+
+  const odiWinners = [
+    { year: '2023', winner: 'Australia', runnerUp: 'India', venue: 'India', captain: 'Pat Cummins' },
+    { year: '2019', winner: 'England', runnerUp: 'New Zealand', venue: 'England & Wales', captain: 'Eoin Morgan' },
+    { year: '2015', winner: 'Australia', runnerUp: 'New Zealand', venue: 'Australia & New Zealand', captain: 'Michael Clarke' },
+    { year: '2011', winner: 'India', runnerUp: 'Sri Lanka', venue: 'India, Sri Lanka & Bangladesh', captain: 'MS Dhoni' },
+    { year: '2007', winner: 'Australia', runnerUp: 'Sri Lanka', venue: 'West Indies', captain: 'Ricky Ponting' },
+    { year: '2003', winner: 'Australia', runnerUp: 'India', venue: 'South Africa', captain: 'Ricky Ponting' },
+    { year: '1999', winner: 'Australia', runnerUp: 'Pakistan', venue: 'England', captain: 'Steve Waugh' },
+    { year: '1996', winner: 'Sri Lanka', runnerUp: 'Australia', venue: 'India, Pakistan & Sri Lanka', captain: 'Arjuna Ranatunga' }
+  ];
+
+  const t20Winners = [
+    // Updated: India as 2024 T20 World Cup Champions
+    { year: '2024', winner: 'India', runnerUp: 'South Africa', venue: 'West Indies & USA', captain: 'Rohit Sharma' }, 
+    { year: '2022', winner: 'England', runnerUp: 'Pakistan', venue: 'Australia', captain: 'Jos Buttler' },
+    { year: '2021', winner: 'Australia', runnerUp: 'New Zealand', venue: 'UAE & Oman', captain: 'Aaron Finch' },
+    { year: '2016', winner: 'West Indies', runnerUp: 'England', venue: 'India', captain: 'Darren Sammy' },
+    { year: '2014', winner: 'Sri Lanka', runnerUp: 'India', venue: 'Bangladesh', captain: 'Lasith Malinga' },
+    { year: '2012', winner: 'West Indies', runnerUp: 'Sri Lanka', venue: 'Sri Lanka', captain: 'Darren Sammy' },
+    { year: '2010', winner: 'England', runnerUp: 'Australia', venue: 'West Indies', captain: 'Paul Collingwood' },
+    { year: '2009', winner: 'Pakistan', runnerUp: 'Sri Lanka', venue: 'England', captain: 'Younis Khan' },
+    { year: '2007', winner: 'India', runnerUp: 'Pakistan', venue: 'South Africa', captain: 'MS Dhoni' }
+  ];
+
+  const testChampionship = [
+    { year: '2023-25', winner: 'Australia', runnerUp: 'India', venue: 'Lord\'s', captain: 'Pat Cummins' },
+    { year: '2021-23', winner: 'Australia', runnerUp: 'India', venue: 'The Oval', captain: 'Pat Cummins' },
+    { year: '2019-21', winner: 'New Zealand', runnerUp: 'India', venue: 'Southampton', captain: 'Kane Williamson' }
+  ];
+
+  const getData = () => {
+    if (activeTab ===
